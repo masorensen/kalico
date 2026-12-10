@@ -183,7 +183,18 @@ def test_trad_rack_next_uses_the_resuming_command(context):
     rack.tr_next_generator.close()
 
 
-@pytest.mark.parametrize("kind", ["jinja", "python"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "jinja",
+        pytest.param(
+            "python",
+            marks=pytest.mark.skip(
+                reason="this fork refuses Python templates (no code in macros)"
+            ),
+        ),
+    ],
+)
 def test_template_command_and_compatibility_entry_points(context, kind):
     printer, gcode, objects = context
     macro = gcode_macro.PrinterGCodeMacro.__new__(gcode_macro.PrinterGCodeMacro)

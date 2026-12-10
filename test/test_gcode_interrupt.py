@@ -382,6 +382,9 @@ def python_template(dispatch, script):
     return gcode_macro.TemplateWrapperPython(printer, None, "wait-test", script)
 
 
+@pytest.mark.skip(
+    reason="this fork refuses Python templates (no code in macros)"
+)
 def test_python_wait_helpers_use_the_entry_points_token(dispatch):
     gcode, reactor, _, _ = dispatch
     reached_sleep = []

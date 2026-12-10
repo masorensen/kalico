@@ -15,6 +15,7 @@ import traceback
 import typing
 
 import jinja2
+import jinja2.sandbox
 
 from klippy import configfile
 from klippy.gcode import WaitInterruption
@@ -102,7 +103,9 @@ def _create_jinja_cache():
         py_ver = "%d%d" % (sys.version_info.major, sys.version_info.minor)
         jinja_ver = jinja2.__version__.replace(".", "_")
         cache_dir = os.path.expanduser(
-            "~/.cache/klippy/jinja2_py%s_j%s" % (py_ver, jinja_ver)
+            # _sandboxed: bytecode compiled outside the sandbox skips its
+            # checks on calls, so it must never be loaded again.
+            "~/.cache/klippy/jinja2_py%s_j%s_sandboxed" % (py_ver, jinja_ver)
         )
         os.makedirs(cache_dir, exist_ok=True)
         return _KlipperBytecodeCache(cache_dir)
@@ -246,6 +249,10 @@ class TemplateWrapperJinja:
 
 class TemplateWrapperPython:
     def __init__(self, printer, env, name, script):
+        # Refused in configfile.getscript too: no path may build one.
+        raise printer.config_error(
+            "Python template '%s' refused: this build runs Jinja only" % name
+        )
         self.printer = printer
         self.name = name
         self.toolhead = None
@@ -418,7 +425,9 @@ class PrinterGCodeMacro:
         self.printer = config.get_printer()
         self._bytecode_cache = _create_jinja_cache()
         self._template_loader = _KlipperTemplateLoader()
-        self.env = jinja2.Environment(
+        # Sandboxed: a macro may not reach Python's internals, which
+        # would give whoever edits the config a shell on the printer.
+        self.env = jinja2.sandbox.SandboxedEnvironment(
             "{%",
             "%}",
             "{",

@@ -925,7 +925,15 @@ def test_base_section_sets_how_calibration_retries_bad_probes(setup):
     "macro_kind, source, queued_input, outcome",
     [
         ("gcode", "serial", True, "success"),
-        ("python", "api", False, "abort"),
+        pytest.param(
+            "python",
+            "api",
+            False,
+            "abort",
+            marks=pytest.mark.skip(
+                reason="this fork refuses Python templates (no code in macros)"
+            ),
+        ),
         ("gcode", "api", False, "error"),
     ],
 )
