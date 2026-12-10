@@ -186,6 +186,11 @@ gcode:
 
 ### Python
 
+> **Not in this build.** This fork (masorensen/kalico, branch `k2`) refuses
+> Python templates and renders Jinja in a sandbox. Whoever can edit the
+> config could otherwise run any code as Klipper's user. A `!` template or a
+> `!!include` of a `.py` file is a config error. Write macros in Jinja.
+
 Templates can also be written in Python code. The template will automatically
 be interpreted as Python if lines are prefixed with `!`.
 Note: You can't mix Python and Jinja2.

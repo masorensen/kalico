@@ -14,6 +14,7 @@ import sys
 import time
 
 import jinja2
+import jinja2.sandbox
 
 from . import mathutil
 from .extras.danger_options import get_danger_options
@@ -27,6 +28,13 @@ class sentinel:
 
 PYTHON_SCRIPT_PREFIX = "!"
 _INCLUDERE = re.compile(r"!!include (?P<file>.*)")
+
+
+def _python_refused(section, option):
+    return (
+        "Option '%s' in section '%s' is a Python template. This build"
+        " refuses Python templates: write it in Jinja." % (option, section)
+    )
 
 
 # Python 3.13's configparser compiles its inline-comment regex for every line;
@@ -176,22 +184,18 @@ class ConfigWrapper:
     def getscript(self, option, default=sentinel, note_valid=True):
         value: str = self.get(option, default, note_valid).strip()
 
+        # This fork refuses Python templates. Whoever can edit the config
+        # could otherwise run any code as Klipper's user, root on the K2:
+        # a shell-command extension by another name.
         match = _INCLUDERE.search(value)
         if match:
             file_path = pathlib.Path(match.group("file"))
             if file_path.suffix.lower() == ".py":
-                return ("python", file_path.read_text())
-            else:
-                return ("gcode", file_path.read_text())
+                raise self.error(_python_refused(self.section, option))
+            return ("gcode", file_path.read_text())
 
         elif value.startswith(PYTHON_SCRIPT_PREFIX):
-            return (
-                "python",
-                "\n".join(
-                    line.removeprefix(PYTHON_SCRIPT_PREFIX)
-                    for line in value.splitlines()
-                ),
-            )
+            raise self.error(_python_refused(self.section, option))
 
         return ("gcode", value)
 
@@ -384,7 +388,8 @@ class PrinterConfig:
         self.save_config_pending = False
         # Delimiters differ from gcode_macro's so macro templates (including
         # their {# #} comments) pass through an include untouched
-        self.jinja_env = jinja2.Environment(
+        # Sandboxed: a template may not reach Python's internals.
+        self.jinja_env = jinja2.sandbox.SandboxedEnvironment(
             block_start_string="{!%",
             block_end_string="%!}",
             variable_start_string="{!",

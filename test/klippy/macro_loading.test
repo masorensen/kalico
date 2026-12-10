@@ -1,8 +1,6 @@
-# Test case for python gcode
+# Test case for included gcode (this fork refuses Python templates)
 CONFIG macro_loading.cfg
 DICTIONARY atmega2560.dict
 
 EXTERNAL_GCODE
-EXTERNAL_PYTHON
 INCLUDE_GCODE
-INCLUDE_PYTHON
