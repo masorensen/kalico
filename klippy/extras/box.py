@@ -31,7 +31,7 @@ EXTERNAL_PROFILE_KEY = "external"
 # docs/box-status-api.md in the firmware repo). API_VERSION changes only on a
 # break clients must handle; API_REVISION on every additive schema change.
 API_VERSION = 1
-API_REVISION = 6
+API_REVISION = 7
 # A BOX_PRINT_MAP map is dropped if no print file loads within this time.
 NEXT_PRINT_MAP_TIMEOUT = 600.0
 SAFE_WIDGET_COMMANDS = frozenset((
@@ -42,6 +42,7 @@ SAFE_WIDGET_COMMANDS = frozenset((
     "_BOX_SET_UNLOAD_AFTER_PRINT",
     "_BOX_SET_RFID_INSERT_READING",
     "_BOX_SET_RFID_STARTUP_READING",
+    "_BOX_SET_RFID_IGNORE",
 ))
 
 DEFAULT_MATERIALS = {
@@ -749,6 +750,8 @@ class Box:
              "Set RFID insertion reads"),
             ("_BOX_SET_RFID_STARTUP_READING", self.cmd_rfid_startup,
              "Set RFID startup reads"),
+            ("_BOX_SET_RFID_IGNORE", self.cmd_rfid_ignore,
+             "Mark a slot as holding spools with no RFID tag"),
             ("_BOX_RFID_MAP_SET", self.cmd_rfid_map_set, "Save an RFID mapping"),
             ("_BOX_RFID_MAP_DELETE", self.cmd_rfid_map_delete,
              "Delete an RFID mapping"),
@@ -1008,6 +1011,7 @@ class Box:
             "unload_after_print_enabled": False,
             "rfid_insert_reading_enabled": False,
             "rfid_startup_reading_enabled": False,
+            "rfid_ignored_slots": [],
             "filament_detected": None,
             "filament_sensor_error": None,
             "load_path": {
@@ -1053,6 +1057,7 @@ class Box:
             "unload_after_print_enabled": self.unload_after_print_enabled,
             "rfid_insert_reading_enabled": self.rfid_insert_reading_enabled,
             "rfid_startup_reading_enabled": self.rfid_startup_reading_enabled,
+            "rfid_ignored_slots": sorted(self.rfid_ignored_slots),
             "filament_detected": snap.filament_detected,
             "filament_sensor_error": snap.filament_sensor_error,
             "load_path": self._load_path_status(snap),
@@ -1307,6 +1312,30 @@ class Box:
     @property
     def rfid_startup_reading_enabled(self):
         return bool(self.store.setting("rfid_startup_reading_enabled", False))
+
+    @property
+    def rfid_ignored_slots(self):
+        """Slots that hold spools with no tag (0-based physical slots).
+
+        Slots A/B and C/D share a reader, so a read for a slot whose spool
+        has no tag can return the partner's tag, even when the partner's
+        spool is not fed in. A tag is never applied to these slots; their
+        material and colour are set by hand.
+        """
+        value = self.store.setting("rfid_ignored_slots", [])
+        if not isinstance(value, list):
+            return frozenset()
+        return frozenset(v for v in value if isinstance(v, int) and v >= 0)
+
+    def _rfid_ignored(self, slot):
+        return isinstance(slot, int) and slot in self.rfid_ignored_slots
+
+    def _ignored_local_mask(self, address):
+        mask = 0
+        for local in range(SLOTS_PER_BOX):
+            if self._rfid_ignored(self._global_slot(address, local)):
+                mask |= 1 << local
+        return mask
 
     def slot_target_temp(self, slot):
         material = self.profile(slot)["material"]
@@ -1824,6 +1853,24 @@ class Box:
         self._info(gcmd, "RFID startup reading %s" % (
             "enabled" if enabled else "disabled"))
 
+    def cmd_rfid_ignore(self, gcmd):
+        slot = gcmd.get_int("SLOT", None, minval=0)
+        if slot is None or not self.is_physical_slot(slot):
+            raise gcmd.error("[BOX]: SLOT must be a physical CFS slot")
+        enabled = bool(gcmd.get_int("ENABLE", 1, minval=0, maxval=1))
+        ignored = set(self.rfid_ignored_slots)
+        if enabled:
+            ignored.add(slot)
+            self._clear_rfid_watch(slot)
+            self.rfid_percent.pop(slot, None)
+            self.unknown_rfid.pop(self._runtime_slot_key(slot), None)
+        else:
+            ignored.discard(slot)
+        self.store.set_setting("rfid_ignored_slots", sorted(ignored))
+        self._info(gcmd, "%s: RFID %s" % (
+            self.slot_label(slot),
+            "ignored (no tag)" if enabled else "read"))
+
     def cmd_rfid_map_set(self, gcmd):
         code = self._param(gcmd, "CODE")
         material = self._param(gcmd, "MATERIAL")
@@ -1967,7 +2014,7 @@ class Box:
             if (record.lower() != "busy" and not self._rfid_record_ready(
                     (record, cached.fields.get(name)))):
                 unread |= bit
-        return unread
+        return unread & ~self._ignored_local_mask(address)
 
     def _presence_mask(self):
         mask = 0
@@ -1997,7 +2044,7 @@ class Box:
         self._invalidate_spoolman(slot)
         self.rfid_snapshot.pop(slot, None)
         self.rfid_seen_invalid.discard(slot)
-        if self.rfid_insert_reading_enabled:
+        if self.rfid_insert_reading_enabled and not self._rfid_ignored(slot):
             self.rfid_pending.add(slot)
             self._snapshot_rfid_cache(slot)
 
@@ -2220,6 +2267,8 @@ class Box:
 
     def _apply_rfid_profile(self, slot, fields):
         """Save the profile the tag's code maps to; returns it, or None."""
+        if self._rfid_ignored(slot):
+            return None
         profile, _code, _raw_code, target, resolved = self._rfid_profile(fields)
         if not resolved:
             return None
@@ -2234,6 +2283,12 @@ class Box:
             self.spoolman_tokens.get(slot_key, 0) + 1)
 
     def _apply_rfid_record(self, slot, record, fields):
+        if self._rfid_ignored(slot):
+            # Most likely the partner slot's tag, through the shared reader.
+            self.rfid_percent.pop(slot, None)
+            _klog("%s: RFID ignored (no-tag slot)", self.slot_label(slot),
+                  level=logging.info)
+            return False
         record = record.rstrip("\x00")
         if len(record) != 40 or not record.strip():
             return False
@@ -2378,7 +2433,9 @@ class Box:
             if not present & bit or names[local] not in records.records:
                 continue
             record = records.records[names[local]].strip("\x00")
-            if len(record) == 40:
+            if self._rfid_ignored(self._global_slot(address, local)):
+                self.rfid_percent.pop(self._global_slot(address, local), None)
+            elif len(record) == 40:
                 held |= bit
             elif record.lower() != "busy":
                 self.rfid_percent.pop(self._global_slot(address, local), None)
