@@ -7,6 +7,8 @@ from statistics import median
 
 from . import probe
 
+DEFAULT_Z_OFFSET = 0.
+
 _POST_HOME_LIFT = 3.0
 
 
@@ -79,12 +81,11 @@ class PRTouchEndstopWrapper:
         self.gcode = self.printer.lookup_object('gcode')
         self.ppins = self.printer.lookup_object('pins')
 
-        # Default z_offset in memory, not in the shipped include, so
-        # SAVE_CONFIG can save it without an include conflict. Runs before
-        # PrinterProbe, which requires the option.
-        if not config.fileconfig.has_option(config.get_name(), 'z_offset'):
-            config.fileconfig.set(config.get_name(), 'z_offset', '0')
-        self.position_endstop = config.getfloat('z_offset')
+        # z_offset defaults to 0, not in the shipped include, so SAVE_CONFIG
+        # can save it without an include conflict. The default stays out of
+        # Klipper's config (configfile.config): that holds only what the
+        # files say, and tools compare the two before they write the config.
+        self.position_endstop = config.getfloat('z_offset', DEFAULT_Z_OFFSET)
         # When true: claim Klipper probe object + probe:z_virtual_endstop.
         # When false: PRTOUCH_HOME still works; endstop chip is prtouch:.
         self.register_as_probe = config.getboolean('register_as_probe', True)
@@ -1031,5 +1032,6 @@ def load_config(config):
     prtouch = PRTouchEndstopWrapper(config)
     # Registers the "prtouch" chip and probe; also "probe" when
     # register_as_probe is true.
-    prtouch._printer_probe = _PRTouchPrinterProbe(config, prtouch)
+    prtouch._printer_probe = _PRTouchPrinterProbe(
+        config, prtouch, default_z_offset=DEFAULT_Z_OFFSET)
     return prtouch
