@@ -13,11 +13,11 @@ import math
 import re
 import struct
 from dataclasses import asdict, dataclass
-from extras import motion_limits, serial_485
 from functools import partial
 from pathlib import Path
 from typing import Iterable
 
+from extras import motion_limits, serial_485
 
 # ──────────────────────────────────────────────────────────────────────────
 # motor_cut_calibration
@@ -64,7 +64,7 @@ class MotorCutCalibrationHelper:
         return result
 
     def run(self):
-        box = self.printer.lookup_object("box")
+        box = self._cutter()
         cfg = box.get_cut_calibration_config()
         self._require_no_filament(box)
         toolhead = self.printer.lookup_object("toolhead")
@@ -149,7 +149,9 @@ class MotorCutCalibrationHelper:
 
                 move(CUT_CAL_PARK_FEED_F, x=CUT_CAL_EXIT_X, y=cfg["cut_pos_y"])
 
-                configfile.set("box", "cut_pos_x", "%.4f" % (saved_cut_pos_x,))
+                configfile.set(
+                    getattr(box, "config_section", "box"), "cut_pos_x",
+                    "%.4f" % (saved_cut_pos_x,))
                 self.gcode.run_script_from_command("SAVE_CONFIG RESTART=0")
                 box.set_cut_position(saved_cut_pos_x)
 
@@ -186,6 +188,14 @@ class MotorCutCalibrationHelper:
                         _klog(
                             "failed stopping cut calibration latch mode",
                             level=logging.exception)
+
+    def _cutter(self):
+        # [box] owns the cutter, or [nozzle_service] where the CFS has
+        # another driver.
+        box = self.printer.lookup_object("box", None)
+        if box is None:
+            box = self.printer.lookup_object("nozzle_service")
+        return box
 
     def _require_no_filament(self, box):
         detected, error = box.get_filament_sensor_state()
